@@ -16,6 +16,9 @@ Redmi Watch 6에서 한글 글꼴을 조금 작게 바꿔 주는 글꼴 묶음�
 | `lua/rw6-patcher.lua` | 패처 본체 |
 | `pack/miwear.watch.p65/3.100.043/` | 글꼴 묶음 6종과 목록(`list.txt`) |
 | `font/OFL-NanumGothic.txt` | 글꼴 묶음의 라이선스(SIL Open Font License 1.1) |
+| `lua/face7/DK_07_Lua_V3.bin` | DoubleK's 7 워치페이스(Lua). 워치에 설치해요 |
+| `lua/face7/main.lua`, `face.lua`, `version.txt`, `face7.pak` | 위 워치페이스가 이 저장소에서 받는 코드·판 번호·그림 묶음 |
+| `font/OFL-Inter.txt`, `font/OFL-Pretendard.txt` | face7 그림을 그린 글꼴의 라이선스 |
 
 ## 글꼴 묶음
 
@@ -44,8 +47,14 @@ OFL에 따라 수정본에는 원래 글꼴의 예약 이름을 쓰지 않아요
 샤오미 원본 글꼴은 이 저장소에 넣지 않아요. 앞으로 워치가 패치 전에 자기 원본을 스스로 백업해 두는 방식으로 되돌리기를 넣을 예정이에요.
 지금 판으로 바꾼 글꼴을 원래대로 돌리는 확인된 방법은 아직 없어요.
 
+## face7 워치페이스 (DoubleK's 7)
+
+물결 배경에 시간·날짜·배터리·날씨·심박·걸음을 보여 주는 Lua 워치페이스예요. 처음 켜면 이 저장소에서 그림 묶음(`face7.pak`)을 받아 워치에 풀어 두고 써요.
+숫자와 글자 그림은 Inter와 Pretendard(둘 다 SIL Open Font License 1.1)로 그렸고, 아이콘과 배경은 직접 그렸어요.
+
 ## 라이선스
 
 - 이 저장소의 코드(`lua/`)는 MIT 라이선스예요. `LICENSE`를 보세요.
 - 글꼴 묶음(`pack/`)은 SIL Open Font License 1.1이에요. `font/OFL-NanumGothic.txt`를 보세요.
+- face7 그림을 그린 글꼴: Inter(`font/OFL-Inter.txt`), Pretendard(`font/OFL-Pretendard.txt`).
 - Xiaomi, Redmi, Mi는 각 소유자의 상표예요. 여기서는 어떤 기기용인지 알리려고만 써요.
