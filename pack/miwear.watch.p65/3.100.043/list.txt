@@ -1,0 +1,6 @@
+SmallGothic85Both Medium,Demibold,Regular
+SmallGothicBody85Menu80 Medium,Demibold,Regular
+SmallGothic85Body Medium,Demibold,Regular
+SmallGothic80Body Medium,Demibold,Regular
+SmallGothic85Medium Medium,Demibold,Regular
+SmallGothic80Medium Medium,Demibold,Regular
