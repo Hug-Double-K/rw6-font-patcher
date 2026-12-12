@@ -1,6 +1,6 @@
 -- RW6 글꼴 패처 (Hug-Double-K) — 워치 화면에서 저장소의 패치 묶음(RW6PATCH 1)을 받아 씀.
 -- 흐름: 켜면 기기 확인 → [패치] 목록에서 고르기 → [시작] → 칸마다 받기·쓰기·확인 → 재시작
---       → 다시 켜면 [이어서]. [되돌리기] 는 저장소에 _restore 묶음이 있을 때만 됨(지금 공개 저장소에는 없음).
+--       → 다시 켜면 [이어서]. 처음 패치 전에 원본 세 칸을 폰(Mi Manager)에 백업하고, [되돌리기] 는 그 백업을 씀.
 -- 쓰기는 칸 하나씩만 하고, 칸마다 워치를 다시 켬(바뀐 글꼴을 읽게).
 local lvgl = require("lvgl")
 
@@ -10,6 +10,11 @@ local TMP = env("RW6P_TMP") or "/tmp/rw6p"            -- 작은 임시 파일
 local DL = env("RW6P_DL") or "/data/rw6p-dl"          -- 받은 조각(재시작해도 남게 /data)
 local STATE = env("RW6P_STATE") or "/data/rw6p.state" -- 이어서 할 일
 local MIN_FREE = 15 * 1024 * 1024
+-- 원본 백업: 처음 패치하기 전에 지금 글꼴 세 칸을 조각으로 읽어 폰(Mi Manager)에 올려 둠. 되돌리기는 그 조각을 받아 씀.
+-- 저장소에는 원본 글꼴이 없고, 조각의 위치와 해시만 restore-info/ 에 있음.
+local PHONE = env("RW6P_PHONE") or "http://10.1.10.1/"
+local BACKUP = env("RW6P_BACKUP") or "/data/rw6p.backup"  -- "<버전> ok"(폰에 백업 있음) / "<버전> skip"(백업 없이 쓰기로 함)
+local RESTORE_SLOTS = { "Medium", "Demibold", "Regular" }
 
 local W, H = lvgl.HOR_RES(), lvgl.VER_RES()
 local F18 = lvgl.Font("MiSans-Medium", 18)
@@ -145,9 +150,9 @@ local function parseInfo(text)
             t.start, t.stop = tonumber(a), tonumber(b)
         elseif k == "pieces" then t.count = tonumber(rest)
         elseif k == "piece" then
-            local n, at, len, bs = rest:match("^(%w+) (%d+) (%d+) (%d+) %x+$")
+            local n, at, len, bs, sha = rest:match("^(%w+) (%d+) (%d+) (%d+) (%x+)$")
             if not n then return nil end
-            t.pieces[#t.pieces + 1] = { name = n, at = tonumber(at), len = tonumber(len), bs = tonumber(bs) }
+            t.pieces[#t.pieces + 1] = { name = n, at = tonumber(at), len = tonumber(len), bs = tonumber(bs), sha = sha:lower() }
         end
     end
     if t.device ~= "/dev/resource" or not t.start or t.count ~= #t.pieces or t.count == 0 then return nil end
@@ -270,18 +275,122 @@ function runTest(name)
     end)
 end
 
+----------------------------------------------------------------- 받는 곳
+-- 되돌리기(_restore): 설명서는 저장소 restore-info/, 조각은 폰에 올려 둔 백업. 그 밖의 묶음은 저장소 pack/.
+local function restoreInfoUrl(slot) return REPO .. "restore-info/" .. S.product .. "/" .. S.version .. "/" .. slot .. "/info.txt" end
+local function backupUrl(slot, name) return PHONE .. "b/" .. S.version .. "/" .. slot .. "/" .. name end
+local function infoUrl()
+    local slot = S.slots[S.done + 1]
+    if S.item == "_restore" then return restoreInfoUrl(slot) end
+    return S.base .. S.item .. "/" .. slot .. "/info.txt"
+end
+local function pieceUrl(name)
+    local slot = S.slots[S.done + 1]
+    if S.item == "_restore" then return backupUrl(slot, name) end
+    return S.base .. S.item .. "/" .. slot .. "/" .. name
+end
+local function backupState()
+    local s = firstLine(BACKUP) or ""
+    if s == S.version .. " ok" then return "ok" end
+    if s == S.version .. " skip" then return "skip" end
+    return nil
+end
+
+----------------------------------------------------------------- 원본 백업 (처음 패치하기 전 한 번)
+-- 칸마다 restore-info 설명서를 받아, 조각 자리를 장치에서 읽어 폰에 올림(curl -T). 폰은 받은 조각의 sha256 을
+-- "ok <sha>" 로 돌려주고, 설명서의 해시와 같아야 다음 조각으로 감. 다르면 이미 바뀐 글꼴이라 백업을 멈춤.
+function S.backupStart()
+    step("원본 백업")
+    say("")
+    say("처음 패치하기 전에 지금 글꼴(원본)을 폰의 Mi Manager 에 백업해요.")
+    say("[되돌리기] 는 이 백업으로 해요. 28MB 쯤이라 시간이 걸려요.")
+    setButtons("백업 시작", "그만두기")
+    S.next = function() S.bk = { si = 1, pi = 0, infos = {} }; S.backupRun() end
+end
+
+function S.backupRun()
+    if not mkdir(DL) then say("임시 폴더를 만들지 못했어요.") setButtons("다시", "그만두기") S.next = S.backupRun return end
+    S.busy = true
+    setButtons(nil, nil)
+    local tmp, ans = DL .. "/bk.bin", TMP .. "/bk.ans"
+    local function fail(msg)
+        os.remove(tmp)
+        S.busy = false
+        say(msg)
+        setButtons("다시", "그만두기")
+        S.next = S.backupRun
+    end
+    local function one()
+        local slot = RESTORE_SLOTS[S.bk.si]
+        if not slot then
+            S.busy = false
+            if not spit(BACKUP, S.version .. " ok\n") then return fail("백업 기록을 저장하지 못했어요.") end
+            say("원본 백업 끝.")
+            local it = S.pending
+            S.pending, S.bk = nil, nil
+            return chooseItem(it)
+        end
+        local info = S.bk.infos[slot]
+        if not info then
+            local path = TMP .. "/bkinfo.txt"
+            info = fetch(restoreInfoUrl(slot), path) and parseInfo(slurp(path))
+            if not info then return fail(slot .. " 설명서를 못 받았어요. 다시 눌러 주세요.") end
+            S.bk.infos[slot] = info
+        end
+        local p = info.pieces[S.bk.pi + 1]
+        if not p then
+            S.bk.si, S.bk.pi = S.bk.si + 1, 0
+            return after(50, one)
+        end
+        os.remove(tmp)
+        run(string.format("dd if=%s of=%s bs=%d skip=%d count=%d", info.device, tmp, p.bs, p.at // p.bs, p.len // p.bs))
+        if fsize(tmp) ~= p.len then return fail("원본을 읽지 못했어요. 다시 눌러 주세요.") end
+        os.remove(ans)
+        run("curl -T " .. tmp .. " " .. backupUrl(slot, p.name) .. " -o " .. ans)
+        local got = (firstLine(ans) or ""):match("^ok (%x+)$")
+        if not got then return fail("폰에 올리지 못했어요. 폰의 Mi Manager(새 판) 연결을 확인하고 [다시] 를 누르세요.") end
+        if got:lower() ~= p.sha and not S.bk.again then
+            S.bk.again = true             -- 옮기다 깨졌을 수도 있으니 같은 조각을 한 번 더 읽어 올려 봄
+            return after(50, one)
+        end
+        S.bk.again = nil
+        if got:lower() ~= p.sha then
+            os.remove(tmp)
+            S.busy = false
+            say("이 워치의 " .. slot .. " 글꼴은 원래 글꼴과 달라요(이미 바뀐 것 같아요).")
+            say("원본을 백업할 수 없어서, 패치하면 [되돌리기] 로 돌아갈 수 없어요.")
+            setButtons("그래도 패치", "그만두기")
+            S.next = function()
+                if not spit(BACKUP, S.version .. " skip\n") then say("기록을 저장하지 못했어요.") end
+                local it = S.pending
+                S.pending, S.bk = nil, nil
+                chooseItem(it)
+            end
+            return
+        end
+        os.remove(tmp)
+        S.bk.pi = S.bk.pi + 1
+        step("원본 백업  " .. slot .. "  " .. S.bk.pi .. "/" .. #info.pieces .. "  (" .. S.bk.si .. "/" .. #RESTORE_SLOTS .. " 칸)")
+        after(50, one)
+    end
+    after(80, one)
+end
+
 ----------------------------------------------------------------- 준비 → 받기 → 쓰기 → 확인
 function chooseItem(it)
     if it.name:match("^Test") then return runTest(it.name) end
     local slots = {}
     for x in (it.slots or ""):gmatch("[^,]+") do slots[#slots + 1] = x end
     if #slots == 0 then say("이 항목은 칸 정보가 없어요.") idle() return end
+    if not backupState() then
+        closeList()
+        S.pending = it
+        return S.backupStart()
+    end
     S.item, S.slots, S.done = it.name, slots, 0
     if not saveState(0) then say("진행 상태를 저장하지 못했어요.") return end
     prepare()
 end
-
-local function slotUrl() return S.base .. S.item .. "/" .. S.slots[S.done + 1] .. "/" end
 
 function prepare()
     local slot = S.slots[S.done + 1]
@@ -289,7 +398,7 @@ function prepare()
     say("")
     say(slot .. " 설명서를 받는 중…")
     local path = TMP .. "/info.txt"
-    if not fetch(slotUrl() .. "info.txt", path) then
+    if not fetch(infoUrl(), path) then
         say("설명서를 못 받았어요. 다시 눌러 주세요.")
         setButtons("다시", "그만두기")
         S.next = prepare
@@ -328,10 +437,11 @@ function S.download()
         end
         local dest = DL .. "/" .. p.name
         if fsize(dest) ~= p.len then
-            if not fetch(slotUrl() .. p.name, dest) or fsize(dest) ~= p.len then
+            if not fetch(pieceUrl(p.name), dest) or fsize(dest) ~= p.len then
                 os.remove(dest)
                 S.busy = false
                 say(p.name .. " 받기 실패. 다시 누르면 이어 받아요.")
+                if S.item == "_restore" then say("(원본 조각은 폰의 Mi Manager 에서 받아요. 앱이 켜져 있는지 확인하세요.)") end
                 setButtons("이어 받기", "그만두기")
                 S.next = S.download
                 return
@@ -461,16 +571,19 @@ end)
 btnB.obj:onevent(lvgl.EVENT.CLICKED, function()
     if S.busy then return end
     if S.item then return stopAll() end
+    if S.pending then   -- 원본 백업 단계에서 그만두기
+        S.pending, S.bk, S.next = nil, nil, nil
+        os.remove(DL .. "/bk.bin")
+        say("그만뒀어요. (패치는 하지 않았어요.)")
+        return idle()
+    end
     if not S.product then return end
-    -- 되돌리기 묶음이 저장소에 있을 때만 시작(없으면 받은 내용이 "404: Not Found" 같은 글이라 머리가 다름)
-    local probe = TMP .. "/restore-info.txt"
-    if not (fetch(S.base .. "_restore/Medium/info.txt", probe) and (slurp(probe) or ""):find("^RW6PATCH 1")) then
-        os.remove(probe)
-        say("되돌리기는 아직 지원하지 않아요.")
-        say("지금은 글꼴 적용만 할 수 있어요. 저장소 README를 봐 주세요.")
+    -- 되돌리기는 처음 패치할 때 폰에 만들어 둔 원본 백업으로만 함
+    if backupState() ~= "ok" then
+        say("되돌리기에 쓸 원본 백업이 이 워치에 기록돼 있지 않아요.")
+        say("백업은 처음 패치할 때 폰(Mi Manager)에 만들어져요.")
         return
     end
-    os.remove(probe)
     S.item, S.slots, S.done = "_restore", { "Medium", "Demibold", "Regular" }, 0
     if not saveState(0) then say("진행 상태를 저장하지 못했어요.") return end
     say("원래 글꼴로 되돌립니다.")
