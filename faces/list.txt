@@ -1,0 +1,4 @@
+RW6FACES 1
+face lua/face7/DK_07_Lua_V3.bin 366543 928f79a4a4a475abaf5478b60b7e140064d5b54c0e8f5de65a23c0cd66bcc269 p65 DoubleK's 7 (Lua) V3
+face lua/patcher/RW6_Font_Patcher_V2.bin 34904 36d1cbb60fe893f44c203073902826fd536540a989f37b32e55ef12fb8ee3530 p65 RW6 글꼴 패처 V2
+end
